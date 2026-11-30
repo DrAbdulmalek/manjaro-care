@@ -3,6 +3,11 @@
 """اختبارات نافذة Winix ومتحكم التتالي (gui/winix_cascade.py).
 
 تعمل بلا شاشة (QT_QPA_PLATFORM=offscreen) مع محاكاة مهام ذرّية فورية.
+
+قاعدة التزامن (درس CI 2026-11-30): إشارات عابرة للخيوط تصل طابور GUI
+فقط عند انتهاء الخيط المبعث — لذلك **ننتظر الخيط أولاً (worker.wait)
+ثم نضخ الأحداث**، لا العكس. الاعتماد على المضخ وحده كان يفشل متقطعاً
+على عداء CI البطيء (test_failed_task_reports_failed).
 """
 import hashlib
 import os
@@ -31,7 +36,7 @@ def qapp():
     yield app
 
 
-def _pump_until(cond, timeout=10.0):
+def _pump_until(cond, timeout=15.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         QApplication.processEvents()
@@ -39,6 +44,13 @@ def _pump_until(cond, timeout=10.0):
             return True
         time.sleep(0.01)
     return False
+
+
+def _wait_card_done(dlg, task_id, timeout=15.0):
+    """ينتظر انتهاء خيط البطاقة ثم يضخ لتسليم إشاراته — تسلسل مضمون."""
+    assert _pump_until(lambda: task_id in dlg.cards)
+    dlg.cards[task_id].worker.wait(int(timeout * 1000))
+    QApplication.processEvents()
 
 
 class FakeTask:
@@ -69,6 +81,8 @@ def test_module_is_verbatim_archive():
 def test_cascade_runs_in_order(qapp):
     tasks = [FakeTask("أ"), FakeTask("ب"), FakeTask("ج")]
     dlg = run_maintenance_in_winix(parent=None, tasks=tasks)
+    for i in range(3):
+        _wait_card_done(dlg, f"task_{i}")
     assert _pump_until(lambda: len(dlg._cascade.results) == 3)
     assert [t.name for t in tasks] == ["أ", "ب", "ج"]
     assert all(t.ran for t in tasks)
@@ -81,10 +95,12 @@ def test_cancel_skips_task_but_cascade_continues(qapp):
     dlg = run_maintenance_in_winix(parent=None, tasks=tasks)
     assert _pump_until(lambda: "task_0" in dlg.cards)
     dlg.cards["task_0"]._cancel()          # إلغاء البطاقة الأولى
-    assert _pump_until(lambda: tasks[1].ran, timeout=5)
+    assert _pump_until(lambda: tasks[1].ran, timeout=10)
     gate.set()                              # تحرير أي انتظار متبقٍ
+    dlg.cards["task_0"].worker.wait(10000)  # انتهاء الخيط الملغى
+    _wait_card_done(dlg, "task_1")
     assert _pump_until(lambda: len(dlg._cascade.results) == 2)
-    # المهمة الملغاة لم تُسجَّل منجزة، والتتالي كمل المهمة التالية
+    # المهمة الملغاة لم تُسجَّل منجزة، والتتالي أكمل المهمة التالية
     assert [r["status"] for r in dlg._cascade.results] == ["canceled", "ok"]
     assert dlg.cards["task_0"].state == TaskState.CANCELED
     assert dlg.cards["task_0"].is_finished()
@@ -93,6 +109,7 @@ def test_cancel_skips_task_but_cascade_continues(qapp):
 def test_failed_task_reports_failed(qapp):
     tasks = [FakeTask("متعثرة", result=(False, "فشل وهمي"))]
     dlg = run_maintenance_in_winix(parent=None, tasks=tasks)
+    _wait_card_done(dlg, "task_0")          # الخيط انتهى ⇒ الإشارة في الطابور
     assert _pump_until(lambda: len(dlg._cascade.results) == 1)
     assert dlg._cascade.results[0]["status"] == "failed"
 
@@ -100,6 +117,7 @@ def test_failed_task_reports_failed(qapp):
 def test_cascade_finishes_after_last_task(qapp):
     tasks = [FakeTask("وحيدة")]
     dlg = run_maintenance_in_winix(parent=None, tasks=tasks)
+    _wait_card_done(dlg, "task_0")
     assert _pump_until(lambda: dlg.btn_close.isEnabled())
     assert dlg._cascade.index == 1          # لا محاولات إضافية بعد الأخيرة
 
@@ -118,17 +136,20 @@ def test_progress_bridge_moves_bar_and_graph(qapp):
     card = dlg.cards["task_0"]
     emit_progress = progress_emitter(dlg, "task_0")
 
-    emit_progress(30)
-    assert _pump_until(lambda: card.bar.value() == 30)
+    emit_progress(30)   # نداء من خيط GUI = اتصال مباشر متزامن
+    assert card.bar.value() == 30
     emit_progress(70)
-    assert _pump_until(lambda: card.bar.value() == 70)
+    assert card.bar.value() == 70
 
     # الرسم: _on_progress يبعث سرعة فقط بفارق >= ثانية — نحاكي مرور ثانية
     card._last_ts = time.monotonic() - 1.2
     emit_progress(90)
-    assert _pump_until(lambda: len(card.graph.points) >= 1)
+    QApplication.processEvents()
+    assert len(card.graph.points) >= 1
 
-    gate.set()  # إنهاء المهمة وتحرير التتالي
+    gate.set()                              # إنهاء المهمة وتحرير التتالي
+    card.worker.wait(10000)
+    QApplication.processEvents()
     assert _pump_until(lambda: len(dlg._cascade.results) == 1)
 
 
@@ -145,10 +166,13 @@ def test_archive_factory_signature_is_two_args(qapp):
         return 2
 
     dlg = run_maintenance_in_winix(parent=None, tasks=[FakeTask("أ")])
+    _wait_card_done(dlg, "task_0")
     assert _pump_until(lambda: len(dlg._cascade.results) == 1)
     dlg.add_task(
         TaskSpec(task_id="sig", title="توقيع المصنع", worker_factory=inspector),
         start=True,
     )
-    assert _pump_until(lambda: len(calls) == 1)
+    dlg.cards["sig"].worker.wait(10000)
+    QApplication.processEvents()
+    assert len(calls) == 1
     assert len(calls[0]) == 2               # emit_log + ctrl — بلا حجة تقدم
