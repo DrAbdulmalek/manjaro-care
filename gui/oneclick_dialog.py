@@ -37,6 +37,7 @@ from PyQt5.QtWidgets import (
 
 from core.logger import get_logger
 from core.privilege import run_privileged, run_unprivileged
+from gui.winix_cascade import run_maintenance_in_winix
 
 log = get_logger("oneclick_dialog")
 
@@ -158,6 +159,17 @@ class OneClickMaintenanceDialog(QDialog):
         )
         self.fix_btn.clicked.connect(self._run_maintenance)
         btn_row.addWidget(self.fix_btn)
+
+        # نافذة تقدم Winix (docs: DEEPSEEK_6pqfpo57gzyqfa4he9_PASTE.md) — بطاقة
+        # مستقلة لكل مهمة بسجل قابل للتصدير وإلغاء لكل مهمة؛ التنفيذ يبقى
+        # تسلسلياً حمايةً لقفل pacman
+        self.winix_btn = QPushButton("🪟 إصلاح بنافذة المهام")
+        self.winix_btn.setToolTip(
+            "نافذة تقدم Winix: بطاقة مستقلة لكل مهمة مع سجل قابل للتصدير "
+            "وإلغاء لكل مهمة — التنفيذ متتالٍ لتفادي تنافس قفل pacman."
+        )
+        self.winix_btn.clicked.connect(self._run_maintenance_winix)
+        btn_row.addWidget(self.winix_btn)
 
         self.cancel_btn = QPushButton("إيقاف")
         self.cancel_btn.setVisible(False)
@@ -375,14 +387,7 @@ ExecStart=/usr/bin/env python3 -m manjaro_care --oneclick
         self.main_progress.setFormat(f"فحص مكتمل — {issues_found} مشكلة/مشاكل")
 
     def _run_maintenance(self):
-        selected_tasks = []
-        for name, item in self._task_items.items():
-            if item.checkState(0) == Qt.Checked:
-                for t in self._get_task_definitions():
-                    if t[0] == name:
-                        selected_tasks.append(MaintenanceTask(name=t[0], description=t[1], check_fn=t[2], run_fn=t[3]))
-                        break
-
+        selected_tasks = self._collect_selected_tasks()
         if not selected_tasks:
             QMessageBox.information(self, "تنبيه", "لا توجد مهام محددة.")
             return
@@ -400,6 +405,26 @@ ExecStart=/usr/bin/env python3 -m manjaro_care --oneclick
         self._worker.all_done.connect(self._on_all_done)
         self._worker.failed.connect(self._on_fail)
         self._worker.start()
+
+    def _run_maintenance_winix(self):
+        """يشغّل المهام المحددة داخل نافذة تقدم Winix (بطاقة لكل مهمة)."""
+        selected_tasks = self._collect_selected_tasks()
+        if not selected_tasks:
+            QMessageBox.information(self, "تنبيه", "لا توجد مهام محددة.")
+            return
+        self._winix_dlg = run_maintenance_in_winix(self, selected_tasks)
+        self._winix_dlg.exec_()
+
+    def _collect_selected_tasks(self) -> list[MaintenanceTask]:
+        """يجمع المهام المحددة في الشجرة (منطق مشترك بين مساري التنفيذ)."""
+        selected_tasks = []
+        for name, item in self._task_items.items():
+            if item.checkState(0) == Qt.Checked:
+                for t in self._get_task_definitions():
+                    if t[0] == name:
+                        selected_tasks.append(MaintenanceTask(name=t[0], description=t[1], check_fn=t[2], run_fn=t[3]))
+                        break
+        return selected_tasks
 
     def _on_step_start(self, name: str, desc: str):
         self.main_progress.setFormat(f"جاري: {name}...")

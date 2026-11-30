@@ -3,7 +3,11 @@
 # (نصوص عربية، إعلان UTF-8 في كل ملف، سلاسل طويلة متصلة)
 line-length = 110
 target-version = "py310"
-exclude = [".venv", "project_context.txt"]
+exclude = [".venv", "project_context.txt",
+           # نسخة أرشيفية حرفية (بايت-ببايت) من مستودع winix-progress —
+           # حارس الهاش SHA-256 في tests/test_winix_cascade.py يحميها،
+           # وأي تعديل تنسيقي هنا يكسر الأرشفة
+           "gui/winix_progress.py"]
 
 [tool.ruff.lint]
 select = [
