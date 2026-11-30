@@ -18,8 +18,8 @@ pytest.importorskip("PyQt5", reason="PyQt5 مطلوبة لاختبارات نا�
 
 from PyQt5.QtWidgets import QApplication  # noqa: E402
 
-from gui.winix_cascade import run_maintenance_in_winix  # noqa: E402
-from gui.winix_progress import TaskState  # noqa: E402
+from gui.winix_cascade import progress_emitter, run_maintenance_in_winix  # noqa: E402
+from gui.winix_progress import TaskSpec, TaskState  # noqa: E402
 
 # هاش اللصق الأصلي — يضمن أن نسخة الوحدة داخل manjaro-care حرفية بايت-ببايت
 EXPECTED_SHA256 = "0b88e26eb32055e8310a71c375af3de8a50601bd3ce30e7b3461993631bd1846"
@@ -102,3 +102,53 @@ def test_cascade_finishes_after_last_task(qapp):
     dlg = run_maintenance_in_winix(parent=None, tasks=tasks)
     assert _pump_until(lambda: dlg.btn_close.isEnabled())
     assert dlg._cascade.index == 1          # لا محاولات إضافية بعد الأخيرة
+
+
+def test_progress_bridge_moves_bar_and_graph(qapp):
+    """جسر progress_emitter يحرك شريط التقدم ويغذي الرسم دون لمس الأرشيف.
+
+    مراجعة خارجية (2026-11-30): توقيع worker_factory الأرشيفي يستقبل حجتين
+    فقط — هذا الاختبار يثبت أن النمط الموثق (الوصول لعامل البطاقة عبر
+    الجسر) يجعل أهم ميزتين (التقدم + السرعة) تعملان فعلاً.
+    """
+    gate = threading.Event()
+    tasks = [FakeTask("متدفقة", gate=gate)]
+    dlg = run_maintenance_in_winix(parent=None, tasks=tasks)
+    assert _pump_until(lambda: "task_0" in dlg.cards)
+    card = dlg.cards["task_0"]
+    emit_progress = progress_emitter(dlg, "task_0")
+
+    emit_progress(30)
+    assert _pump_until(lambda: card.bar.value() == 30)
+    emit_progress(70)
+    assert _pump_until(lambda: card.bar.value() == 70)
+
+    # الرسم: _on_progress يبعث سرعة فقط بفارق >= ثانية — نحاكي مرور ثانية
+    card._last_ts = time.monotonic() - 1.2
+    emit_progress(90)
+    assert _pump_until(lambda: len(card.graph.points) >= 1)
+
+    gate.set()  # إنهاء المهمة وتحرير التتالي
+    assert _pump_until(lambda: len(dlg._cascade.results) == 1)
+
+
+def test_archive_factory_signature_is_two_args(qapp):
+    """توثيق قيد الأرشيف: worker_factory تستقبل (emit_log, ctrl) حجتين فقط.
+
+    هذا قيد تصميم في الوحدة الأرشيفية المجمدة (لا عيب فيه) — الطريق الموثق
+    للتقدم هو عامل البطاقة، والجسر progress_emitter يوفره باسم واضح.
+    """
+    calls = []
+
+    def inspector(emit_log, ctrl):
+        calls.append((emit_log, ctrl))
+        return 2
+
+    dlg = run_maintenance_in_winix(parent=None, tasks=[FakeTask("أ")])
+    assert _pump_until(lambda: len(dlg._cascade.results) == 1)
+    dlg.add_task(
+        TaskSpec(task_id="sig", title="توقيع المصنع", worker_factory=inspector),
+        start=True,
+    )
+    assert _pump_until(lambda: len(calls) == 1)
+    assert len(calls[0]) == 2               # emit_log + ctrl — بلا حجة تقدم

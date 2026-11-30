@@ -102,3 +102,25 @@ def run_maintenance_in_winix(parent, tasks: list[Any]) -> TaskProgressDialog:
     dlg._cascade = cascade  # مرجع للاختبارات وحتى لا يُجمع
     cascade.start_next()
     return dlg
+
+
+def progress_emitter(dlg: TaskProgressDialog, task_id: str):
+    """يرجع دالة `emit_progress(pct)` مربوطة بعامل بطاقة المهمة.
+
+    المراجعة الخارجية (2026-11-30) أكدت أن توقيع `worker_factory` الأرشيفي
+    يستقبل حجتين (السجل والتحكم) فلا يستطيع العامل إرسال التقدم من داخله —
+    والوصول الموثق الوحيد في تصميم الوحدة هو
+    `dlg.cards[task_id].worker.progress.emit(...)`. هذا الجسر يغلفه باسم
+    واضح دون لمس الملف الأرشيفي المجمد (حارس SHA-256 في الاختبارات).
+
+    الاستخدام داخل دالة عمل ذات حلقة:
+        emit_progress = progress_emitter(dlg, "scan")
+        for i, pkg in enumerate(items):
+            ...
+            emit_progress((i + 1) * 100 // len(items))
+    ملاحظة: شريط التقدم والرسم البياني للسرعة يُحدَّثان تلقائياً من
+    _on_progress في البطاقة (السرعة = تغير التقدم لكل ثانية).
+    """
+    def emit_progress(pct) -> None:
+        dlg.cards[task_id].worker.progress.emit(int(pct))
+    return emit_progress
