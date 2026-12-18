@@ -20,7 +20,8 @@ cmd_clean() {
 
   # 1) journal ---------------------------------------------------------------
   section "clean 1: journal vacuum (max 200M / 30 days)"
-  if as_root journalctl --vacuum-size=200M --vacuum-time=30d; then
+  if mc_preview "journalctl --vacuum-size=200M --vacuum-time=30d" \
+     && as_root journalctl --vacuum-size=200M --vacuum-time=30d; then
     ok "journal trimmed"
     sum_line "journal: vacuumed to 200M / 30d"
   else
@@ -30,12 +31,13 @@ cmd_clean() {
   # 2) pacman cache ----------------------------------------------------------
   section "clean 2: pacman package cache"
   if have paccache; then
-    as_root paccache -rk2 && ok "kept last 2 versions of installed packages"
-    as_root paccache -ruk0 && ok "removed caches of uninstalled packages"
+    mc_preview "paccache -rk2 (keep last 2 versions) then paccache -ruk0" \
+      && as_root paccache -rk2 && ok "kept last 2 versions of installed packages" \
+      && as_root paccache -ruk0 && ok "removed caches of uninstalled packages"
     sum_line "pacman cache: paccache -rk2 + -ruk0"
   else
     warn "paccache not found (pacman-contrib)"
-    if ask_yes "install pacman-contrib now?" "y"; then
+    if mc_preview "install pacman-contrib (pacman -S --needed)" && ask_yes "install pacman-contrib now?" "y"; then
       if as_root pacman -S --needed --noconfirm pacman-contrib; then
         as_root paccache -rk2 && as_root paccache -ruk0
         ok "pacman-contrib installed and cache cleaned"
@@ -53,7 +55,7 @@ cmd_clean() {
   if [ -d "$HOME/.cache/pamac" ]; then
     local ps_size
     ps_size="$(du -sh "$HOME/.cache/pamac" 2>/dev/null | cut -f1)"
-    if ask_yes "clear pamac cache (~/.cache/pamac = ${ps_size:-?})?" "y"; then
+    if mc_preview "clear ~/.cache/pamac (${ps_size:-?})" && ask_yes "clear pamac cache (~/.cache/pamac = ${ps_size:-?})?" "y"; then
       rm -rf "$HOME/.cache/pamac/"* 2>/dev/null || true
       ok "pamac cache cleared"
       sum_line "pamac cache: cleared (${ps_size:-?})"
@@ -63,7 +65,7 @@ cmd_clean() {
     sum_line "pamac cache: none"
   fi
   if [ -d /var/cache/pamac ]; then
-    if ask_yes "clear system pamac cache (/var/cache/pamac)?" "y"; then
+    if mc_preview "clear /var/cache/pamac" && ask_yes "clear system pamac cache (/var/cache/pamac)?" "y"; then
       as_root find /var/cache/pamac -mindepth 1 -maxdepth 2 -type d -exec rm -rf {} + 2>/dev/null || true
       ok "system pamac cache cleared"
       sum_line "pamac system cache: cleared"
@@ -81,7 +83,8 @@ cmd_clean() {
     n_orph="$(printf '%s\n' "$orphans" | wc -l)"
     warn "$n_orph orphan(s) found:"
     printf '%s\n' "$orphans" | sed 's/^/  - /'
-    if ask_risky "remove all $n_orph orphan package(s) (pacman -Rns)? review the list above first" "n"; then
+    if mc_preview "pacman -Rns $n_orph orphan package(s)" \
+       && ask_risky "remove all $n_orph orphan package(s) (pacman -Rns)? review the list above first" "n"; then
       # shellcheck disable=SC2086
       if as_root pacman -Rns --noconfirm $orphans; then
         ok "orphans removed"
@@ -102,7 +105,7 @@ cmd_clean() {
     c_mb="${c_mb:-0}"
     if [ "$c_mb" -gt 100 ]; then
       warn "coredumps occupy ${c_mb}MB (>100MB)"
-      if ask_yes "delete coredumps older than 7 days?" "y"; then
+      if mc_preview "delete coredumps older than 7 days (${c_mb}MB)" && ask_yes "delete coredumps older than 7 days?" "y"; then
         as_root find /var/lib/systemd/coredump -type f -mtime +7 -delete 2>/dev/null || true
         ok "old coredumps deleted"
         sum_line "coredumps: cleaned (${c_mb}MB before)"
@@ -118,7 +121,7 @@ cmd_clean() {
 
   # 6) /tmp ------------------------------------------------------------------
   section "clean 6: systemd-tmpfiles"
-  if as_root systemd-tmpfiles --clean; then
+  if mc_preview "systemd-tmpfiles --clean" && as_root systemd-tmpfiles --clean; then
     ok "systemd-tmpfiles cleanup done"
     sum_line "tmp: systemd-tmpfiles --clean"
   fi

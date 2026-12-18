@@ -18,6 +18,10 @@ cmd_fix() {
     err "fix needs sudo — aborting"
     return 1
   fi
+  # مجلد تراجع لهذا التشغيل: كل ملف سيُعدَّل يُحفظ أصله فيه مع قيد في السجل
+  if ! mc_revert_begin "fix"; then
+    warn "revert journal unavailable ($MC_BACKUP_ROOT) — continuing without file backups"
+  fi
 
   fix_pacman_lock
   fix_failed_units
@@ -77,7 +81,8 @@ fix_pacman_lock() {
   fi
 
   info "no live process holds the lock → stale lock"
-  if ask_yes "remove stale /var/lib/pacman/db.lck?" "y"; then
+  if mc_preview "remove stale /var/lib/pacman/db.lck (transient file, not backed up)" \
+     && ask_yes "remove stale /var/lib/pacman/db.lck?" "y"; then
     if as_root rm -f /var/lib/pacman/db.lck; then
       ok "stale lock removed"
       sum_line "db.lck: stale lock **removed**"
@@ -104,14 +109,15 @@ fix_failed_units() {
   printf '%s\n' "$failed" | sed 's/^/  - /'
   for u in $failed; do
     # reset-failed يصفّر أيضاً عدّاد start-limit-hit (حالة orthanc.service لديك)
-    if ask_yes "reset failed state of '$u' (clears start-limit counter)?" "y"; then
+    if mc_preview "reset failed state of '$u' (clears start-limit counter)" \
+       && ask_yes "reset failed state of '$u' (clears start-limit counter)?" "y"; then
       if as_root systemctl reset-failed "$u"; then
         ok "reset-failed: $u"
         sum_line "reset-failed: \`$u\`"
       else
         err "could not reset: $u"
       fi
-      if ask_yes "try to start '$u' now?" "n"; then
+      if mc_preview "systemctl start '$u'" && ask_yes "try to start '$u' now?" "n"; then
         if as_root systemctl start "$u"; then
           ok "started: $u"
         else
@@ -144,7 +150,9 @@ fix_broken_packages() {
   warn "packages with missing files — repo: ${repo_bad:-none} | AUR/foreign: ${foreign_bad:-none}"
   sum_line "missing files — repo: ${repo_bad:-none}; foreign (rebuild manually): ${foreign_bad:-none}"
   [ -n "$foreign_bad" ] && info "foreign packages are not in the repos; rebuild them (e.g. paru -S --rebuild $foreign_bad)"
-  if [ -n "$repo_bad" ] && ask_risky "reinstall repo packages: $repo_bad ?" "y"; then
+  if [ -n "$repo_bad" ] \
+     && mc_preview "reinstall repo packages (pacman -S): $repo_bad" \
+     && ask_risky "reinstall repo packages: $repo_bad ?" "y"; then
     # بدون --needed: وإلا يتخطى pacman الحزم المثبّتة والمحدّثة ولا يعيد تثبيتها
     # shellcheck disable=SC2086
     if as_root pacman -S --noconfirm $repo_bad; then
@@ -190,7 +198,8 @@ fix_missing_libs() {
     if have "$h"; then helper="$h"; break; fi
   done
   if [ -n "$helper" ]; then
-    if ask_yes "rebuild the affected packages with '$helper' now? (can take a long time)" "n"; then
+    if mc_preview "rebuild affected packages via '$helper -S --rebuild': $affected" \
+       && ask_yes "rebuild the affected packages with '$helper' now? (can take a long time)" "n"; then
       # shellcheck disable=SC2086
       if capture "$helper" -S --rebuild --needed $affected; then
         ok "rebuild finished"
@@ -234,8 +243,9 @@ fix_timeshift() {
     return 0
   fi
   if [ -f "$conf" ] && grep -Eq '^[[:space:]]*skipAutosnap[[:space:]]*=' "$conf"; then
-    if ask_risky "set skipAutosnap=true in $conf (backup of the file is kept)?" "y"; then
-      as_root cp -a "$conf" "${conf}.bak.$(date +%Y%m%d%H%M%S)" && ok "backup of old config saved"
+    if mc_preview "set skipAutosnap=true in $conf (original kept in the revert journal)" \
+       && ask_risky "set skipAutosnap=true in $conf (backup of the file is kept)?" "y"; then
+      mc_backup_file "$conf"
       as_root sed -i -E 's/^[[:space:]]*skipAutosnap[[:space:]]*=.*/skipAutosnap=true/' "$conf"
       ok "autosnap skipped. Take snapshots manually: sudo timeshift --create --comments 'manual'"
       sum_line "timeshift autosnap: **skipAutosnap=true** written to $conf"
@@ -293,10 +303,15 @@ fix_libvirt() {
     return 0
   fi
 
+  if [ "$MC_PREVIEW" = "1" ]; then
+    mc_preview "regenerate libvirt credentials key (backup to /root + systemd-creds setup + new key via virt-secret-init-encryption.service)" || true
+    return 0
+  fi
   if ! ask_risky "regenerate the key (backup to /root first; no other secrets are stored)?" "y"; then
     sum_line "libvirtd: regeneration declined"; return 0
   fi
   local ts; ts="$(date +%Y%m%d%H%M%S)"
+  mc_backup_file "$LV_KEY"
   as_root cp -a /var/lib/libvirt/secrets "/root/libvirt-secrets.bak-$ts" || { err "backup failed — aborting"; return 0; }
   ok "backup: /root/libvirt-secrets.bak-$ts"
   if ! root_sh 'test -f /var/lib/systemd/credential.secret'; then
@@ -340,6 +355,10 @@ fix_power_conflict() {
     return 0
   fi
   warn "conflict: TLP active AND power-profiles-daemon active/enabled"
+  if [ "$MC_PREVIEW" = "1" ]; then
+    mc_preview "mask power-profiles-daemon.service and restart tlp.service" || true
+    return 0
+  fi
   if ask_risky "mask power-profiles-daemon and restart TLP? (removes the Plasma power-profile switch)" "y"; then
     if as_root systemctl mask --now power-profiles-daemon.service; then
       ok "power-profiles-daemon masked"

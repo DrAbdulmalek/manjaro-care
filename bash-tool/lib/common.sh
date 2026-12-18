@@ -9,7 +9,7 @@
 # shellcheck disable=SC2034
 set -u -o pipefail
 
-MC_VERSION="1.1.0"
+MC_VERSION="1.2.0"
 
 # ---------------------------------------------------------------- paths ------
 MC_ROOT="${MC_ROOT:-$(pwd)}"
@@ -31,6 +31,7 @@ MC_AUTO=0          # --auto    : غير تفاعلي؛ يُجاب بالافتر
 MC_ASSUME_YES=0    # --yes     : الموافقة الصريحة على كل الأسئلة (بما فيها الخطرة)
 MC_NO_PUSH=0       # --no-push : تعطيل الرفع إلى GitHub
 MC_MIRRORS=0       # --mirrors : ترتيب المرايا قبل التحديث
+MC_PREVIEW=0       # --preview : عرض الخطة دون تنفيذ (كل أمر تغيير يطبع ما سيفعله)
 MC_FAILURES=0
 MC_WARNINGS=0
 # shellcheck disable=SC2034  # تُقرأ في lib/common.sh (دالة التنظيف) بعد مصدر الوحدات
@@ -217,7 +218,7 @@ gh_repo_is_private() {
   local out
   out="$(printf 'header = "Authorization: Bearer %s"\n' "$MC_TOKEN" \
         | curl -s -m 15 -K - "https://api.github.com/repos/${MC_GH_USER}/${MC_GH_REPO}" 2>/dev/null)"
-  printf '%s' "$out" | grep -Eq '"private"[[:space:]]*:[[:space:]]*true'
+  grep -Eq '"private"[[:space:]]*:[[:space:]]*true' <<< "$out"
 }
 
 gh_clean_url() {
@@ -250,6 +251,17 @@ ask_risky() {
     return 1
   fi
   ask_yes "$@"
+}
+
+mc_preview() {
+  # mc_preview "<ما سيفعله الأمر>" — في وضع --preview يطبع الخطة ويطلب تخطي
+  # التنفيذ (يرجع 1)، وإلا يمرر التنفيذ (يرجع 0). مستوى المخاطر يظهر معه.
+  if [ "$MC_PREVIEW" = "1" ]; then
+    printf '%s[معاينة]%s سيُنفَّذ: %s\n' "$C_BOLD" "$C_RESET" "$1"
+    sum_line "**preview**: would do: $1"
+    return 1
+  fi
+  return 0
 }
 
 # ------------------------------------------------- transient-state cleanup ---

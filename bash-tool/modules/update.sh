@@ -12,6 +12,7 @@ cmd_update() {
     err "update needs sudo — aborting"
     return 1
   fi
+  mc_revert_begin "update" || warn "revert journal unavailable — continuing without file backups"
   local rc=0
 
   # ---------------------------------------------------------- pre-flight ----
@@ -35,6 +36,16 @@ cmd_update() {
   ok "no pacman lock"
 
   stop_pamac_if_running
+
+  # ------------------------------------------------------------- preview ----
+  if [ "$MC_PREVIEW" = "1" ]; then
+    [ "$MC_MIRRORS" = "1" ] && mc_preview "pacman-mirrors --fasttrack 5 + pacman -Syy" || true
+    mc_preview "pacman -Syu (timeshift-autosnap hook guarded per transaction)" || true
+    mc_preview "handle .pacnew/.pacsave files and report kernel/DKMS status" || true
+    info "preview done — nothing was changed"
+    end_report "preview done"
+    return 0
+  fi
 
   if [ "$MC_MIRRORS" = "1" ]; then
     if have pacman-mirrors; then
@@ -61,6 +72,7 @@ cmd_update() {
       ts_out="$(root_sh 'timeshift --list --scripted 2>&1' </dev/null)"; ts_rc=$?
       if [ $ts_rc -ne 0 ] || printf '%s' "$ts_out" | grep -q 'Select backup device'; then
         warn "timeshift not usable in scripted mode → autosnap hook temporarily disabled for this transaction"
+        mc_backup_file "$hook"
         if as_root mv "$hook" "${hook}.mc-saved"; then
           # shellcheck disable=SC2034  # تُقرأ في lib/common.sh (restore_ts_hook)
           MC_TS_HOOK_SAVED="${hook}.mc-saved"
