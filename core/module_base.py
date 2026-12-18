@@ -113,5 +113,17 @@ class MaintenanceModule(ABC):
         """التنفيذ الفعلي. يجب استدعاؤه فقط بعد موافقة المستخدم على preview()."""
         raise NotImplementedError
 
+    def conditions(self) -> list[str]:
+        """شروط توافق يجب تحققها قبل التشغيل؛ قائمة فارغة = متوافق.
+        كل عنصر سبب عدم توافق يُعرض للمستخدم بدل فشل غامض."""
+        return []
+
+    def can_run(self) -> bool:
+        return not self.conditions()
+
+    def revert(self) -> ApplyResult:
+        """التراجع عن آخر apply() إن أمكن؛ الافتراضي: غير مدعوم."""
+        return ApplyResult(False, "التراجع غير مدعوم لهذه الوحدة")
+
     def __repr__(self) -> str:
         return f"<MaintenanceModule slug={self.slug!r} risk={self.risk_level}>"
