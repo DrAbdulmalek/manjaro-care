@@ -56,7 +56,9 @@ class _Cascade:
 
         spec = TaskSpec(task_id=task_id, title=task.name,
                         worker_factory=self._wrap(task, task_id))
-        card = self.dlg.add_task(spec, start=True)
+        # Connect completion handlers before starting the worker: short tasks may
+        # finish immediately, and a queued Qt signal emitted before connect is lost.
+        card = self.dlg.add_task(spec, start=False)
         self.cards[task_id] = card
 
         # أي نهاية للبطاقة (نجاح/فشل/إلغاء) تفتح الطريق للمهمة التالية —
@@ -68,6 +70,7 @@ class _Cascade:
         )
         card.worker.failed.connect(lambda _err, tid=task_id: self._advance(tid, "failed"))
         card.canceled.connect(lambda _tid, tid=task_id: self._advance(tid, "canceled"))
+        card.start()
 
     def _wrap(self, task: Any, task_id: str):
         """يغلف run_fn الذرّية في توقيع worker_factory الخاص بالوحدة."""
